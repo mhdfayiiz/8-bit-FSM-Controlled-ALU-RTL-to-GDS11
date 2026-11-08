@@ -2,9 +2,9 @@
 
 I'm taking a small 8-bit ALU through the whole ASIC flow, from Verilog to a GDS2 layout, using only open-source tools. The point is to understand each stage properly, not to simulate some RTL and call it done.
 
-**Tools:** Yosys, Icarus Verilog, GTKWave, OpenROAD, Sky130 PDK
+**Tools:**  Icarus Verilog, GTKWave, Yosys, OpenROAD, Sky130 PDK.
 
-**Progress:** RTL, synthesis and timing constraints are done. Place & route and signoff are next.
+**Progress:** RTL, synthesis , timing constraints , floorplanning and powerplanning are done. Placement,clock tree, routing and signoff are next.
 
 ---
 
@@ -131,8 +131,144 @@ Not covered yet:
 - Hold-side (`-min`) I/O delays, which wait until after CTS.
 - Real clock network delay. It's ideal (0 ns) until there's a clock tree.
 - Reset recovery/removal timing, because `reset` is false-pathed. I'll come back to this at signoff.
+---
+
+## Phase 4: Floorplanning
+
+Floorplanning defines the physical canvas: how big the die is, where the core sits inside it, and where the standard cells are allowed to go. Nothing is placed yet. This stage ends with an empty core, rows, routing tracks and tap cells.
+
+I did this in OpenROAD, starting from the synthesized netlist and the SDC from the last phase. The commands are in `floorplan/floorplan.tcl`.
+### Choices I made
+
+| parameter     | value  | why                                                                                                                                        |
+|---------------|--------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| Utilization   | 35%    | Low on purpose. The design is tiny, and tap cells, CTS buffers and timing repair buffers all get added later, so I want headroom for them. |
+| Aspect ratio  | 1      | Square core. The datapath has no strong direction, so a square keeps worst-case wire length down.                                          |
+| Core space    | 10 µm  | The gap between core and die edge. It has to be big enough for the power ring in the next phase.                                           |
+| Site          |`unithd`| The Sky130 HD placement site (0.46 µm x 2.72 µm), checked in the tech LEF.                                                              |
+
+These are my own picks, like the SDC values. Real blocks usually run 50-70% utilization, but this is a learning flow and I'd rather have routing room than a small die.
+
+### How the size comes out
+
+The only input from synthesis is the total cell area. Yosys `stat -liberty` reported **1719.15 µm²** for the 211 cells, and OpenROAD's `Total instances area` agrees.
+
+```
+core area = cell area / utilization = 1719.15 / 0.35 = ~4912 µm²
+core side = sqrt(4912) = ~70.1 µm
+```
+
+OpenROAD then snaps the core to whole rows and whole sites, so the final numbers differ a bit from this estimate:
+
+| result                  | value                                  |
+|-------------------------|----------------------------------------|
+| Die                     | 90.085 x 90.085 µm                     |
+| Core                    | (10.12, 10.88) to (80.04, 78.88) µm    |
+| Core size               | 69.92 x 68.00 µm                       |
+| Rows                    | 25 rows of 152 sites                   |
+| Core area               | 4754.56 µm²                            |
+| Instances               | 211                                    |
+| Effective utilization   | **36.2%**                              |
+
+The target was 35% but the result is 36.2%. The core height has to be a whole number of 2.72 µm rows, and 70.1 µm doesn't divide evenly, so it snapped down to 25 rows (68.0 µm). A smaller core with the same cells means higher utilization.
+
+
+### Decisions
+
+- **I/O pins are not placed in this phase.** At floorplan time no cell has a position, so `place_pins` has nothing to optimize against. I'll place them during placement: a rough `global_placement -skip_io`, then `place_pins`, then the final `global_placement`. Pins have to be final before routing, but the earlier they're fixed from real cell positions, the better.
+- **The `lpflow` cells are still in the netlist.** The synthesis report showed 8 `lpflow` cells (1 `lpflow_inputiso1p_1` and 7 `lpflow_isobufsrc_1`). They're low-power-flow isolation cells that ABC picked as plain logic gates. They don't change the floorplan numbers, but if I rerun synthesis I'll mark them `dont_use`.
+- **Pre-placement timing means little.** There's no wire parasitics yet, so I'm not reading anything into `report_checks` at this stage.
+
+Outputs are `floorplan/floorplan.def` and `floorplan/floorplan.odb`. The next phase (power planning) loads the `.odb`.
+
 
 ---
+
+## Phase 5: Power planning
+
+Power planning builds the power distribution network (PDN): the metal grid that carries VDD and VSS to every standard cell. It happens before placement because placement and routing both have to work around the metal it puts down. Nothing is placed yet, so I'm designing the grid for the core as a whole, not for any particular cell.
+
+I did this in OpenROAD, loading floorplan/floorplan.odb. The commands are in powerplan/powerplan.tcl.
+
+### Choices I made
+parameter	 |       value	                        |                               why                                                    |
+-----------------|--------------------------------------|--------------------------------------------------------------------------------------|
+Voltage domains	 |1 (CORE = VDD, VSS)	                |One 1.8 V supply, no macros, no power gating, so there is nothing to split.           |
+met1 rails	 |follow the cell pins, 0.48 µm wide    |The rails have to sit on the cells' own power pins, one per row boundary.             | 
+met4 stripes(ver)|width 1.6, pitch 27.6, offset 13.8 µm	|Top-level metal, thick and low resistance. Pitch is 30 x 0.92 µm, offset is 15 x 0.92.|
+met5 stripes(hor)|width 1.6, pitch 27.2, offset 13.6 µm	|Same reasoning. Pitch is 8 x 3.4 µm,offset is 4 x 3.4.                                |   
+Vias	         |met1-met4 and met4-met5	        |Stacked vias join the rails to the stripes and the stripes to each other.             |
+
+These are my own picks, checked against the rules in sky130_fd_sc_hd.tlef. Real designs usually get width and pitch from an IR-drop and electromigration budget. This design draws very little current, so here the PDK rules decide the width and the core size decides the pitch. I'll check the IR drop after placement.
+
+### How the values come out
+
+The numbers all come from the tech LEF and the floorplan.
+
+layer |	direction  | min width | track pitch  |	track offset |
+met4  |	vertical   |0.3 µm     |0.92 µm	      |0.46 µm       |
+met5  |	horizontal |1.6 µm     |3.4 µm	      |1.7 µm        |
+
+Width. met5's minimum width is 1.6 µm. The met4-met5 via has a 0.8 x 0.8 µm cut with 0.19 µm of met4 enclosure on each side, so met4 has to be at least 0.8 + 2 x 0.19 = 1.18 µm wide to hold one cut. 1.6 µm satisfies both layers, and it's far more than the current needs.
+
+Pitch. A pitch holds one VDD stripe and one VSS stripe, so power uses 2 x width / pitch of the layer:
+
+met4: 2 x 1.6 / 27.6 = 11.6%
+met5: 2 x 1.6 / 27.2 = 11.8%
+
+That leaves close to 90% of each top layer for signal routing. The core is 69.92 x 68.0 µm, so a pitch of about 27 µm gives several stripes across it.
+
+Offset. Half the pitch, so both edges get the same margin. Pitch and offset are whole multiples of the layer's track pitch, so the stripes sit on the routing grid.
+
+layer |	VDD to VSS spacing  |	stripes across the core
+met4  |	13.8 µm	            |5, alternating VDD/VSS
+met5  | 13.6 µm	            |5, alternating VDD/VSS
+### Result
+
+Power grid in the OpenROAD GUI
+
+![alt text](floorplan_with_pdn.png)
+
+Output is powerplan/powerplan.odb. The next phase (placement) loads it.
+
+## Phase 6: Placement
+
+Placement assigns physical locations to the standard cells inside the floorplanned core. The objective is to reduce wire length, improve timing and routability, and ensure every cell occupies a legal placement site.
+I did this in OpenROAD,loading the powerplan/powerplan.odb and constraints/top.sdc . The placement flow includes global placement, I/O pin placement, timing-driven and routability-driven optimization, followed by detailed placement. The commands are in the placement Tcl script.
+
+
+### Choices I made
+
+• I/O pin placement after global placement: I chose to perform I/O pin placement after the initial global placement rather than skipping it. This establishes the initial standard-cell placement first and then assigns the top-level I/O pins to the die edges before further placement optimization.
+
+• Timing-driven placement: I enabled timing-driven optimization to improve critical paths and reduce timing violations during placement.
+
+• Routability-driven placement: I enabled routability optimization to account for congestion and improve the placement for subsequent routing.
+
+• Detailed placement: I used detailed placement to legalize the standard-cell locations and remove overlaps before proceeding to the next physical design stage.
+
+• I initially forgot to exclude the LPFlow cells during synthesis. I corrected this by applying set_dont_use to the relevant LPFlow cells, preventing OpenROAD from using them during subsequent cell selection and optimization. This ensures that the unwanted LPFlow cells are not introduced into the design during placement.
+
+### Critical path observation
+
+• The worst setup path after placement is opcode[1] → zero_flag. Placement optimization can change the critical path because cell locations, estimated interconnect delays and timing-driven optimization affect the path delays.
+
+• The final placement timing report shows that this path meets the current timing constraints with positive slack. This timing result is still pre-CTS, so clock-tree insertion and post-CTS timing analysis are pending.
+
+### Placement results
+
+metric                      |   value
+
+Design area                 |1881 µm²
+Utilization                 |40%
+Final placed cell area      |1880.55 µm²
+Movable standard cells      |211
+Fixed cells (tap cells)     |117
+Timing repair buffers       |1
+Total cells after placement |329
+I/O pins                    |34
+
+![alt text](<placement gui.png>)
 
 ## Repo structure
 
@@ -147,8 +283,21 @@ Not covered yet:
 ├── constraints/
 │   └── top.sdc           - pre-CTS timing constraints
 ├── scripts/
-│   └── verify_sdc.tcl    - OpenROAD SDC check
-├── pnr/                  - upcoming
+│   └── verify_sdc.tcl   
+├── floorplan/
+│   ├── floorplan.odb
+│   ├── floorplan.def
+│   └── floorplan.tcl
+├── powerplan/
+│   ├── powerplan.odb
+│   └── powerplan.tcl
+├── placement/
+│   ├── placement.odb
+│   ├── placement.def
+│   └── placement.tcl
+| 
+└── routing/              - upcoming 
+└── sta/                  - upcoming
 └── signoff/              - upcoming
 ```
 
