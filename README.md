@@ -270,20 +270,190 @@ I/O pins                    |34
 
 ![alt text](<placement gui.png>)
 
+## Phase 7: CTS
+
+Clock Tree Synthesis replaces the ideal clock connection used during placement with a physical clock distribution network. The goal is to deliver the clock to the sequential elements while controlling insertion delay, transition, fanout and skew. I started this phase from the detailed-placement database and used the existing 10 ns clk constraint.
+
+### Detailed placement and legalization
+
+The first detailed-placement run reported:
+
+metric	                         |value
+ --------------------------------|
+Core area                        |4754.56 µm²
+Movable instance area	           |1805.48 µm²
+Fixed instance area	             |146.39 µm²
+Utilization	                     |41.1%
+Cells considered by the legalizer|333
+Initial placement violations	   |27
+Illegal cells                    |5
+Illegal sites	                   |22
+
+
+The negotiation legalizer resolved the placement violations in the next iteration:
+Iteration 0: 27 violations
+Iteration 1:  0 violations
+The legalization displacement was small: total displacement was 24.3 µm, average displacement 0.1 µm and maximum displacement 12.6 µm. HPWL changed from 3682.0 µm to 3692.8 µm.
+
+### Hold timing repair
+
+The initial minimum-delay report showed a hold violation.OpenROAD reported 17 endpoints with hold violations and inserted 17 hold buffers.
+
+hold-repair 
+metric	                       |before repair	|after repair
+ ------------------------------|--------------|-----------
+Hold WNS	                     |-0.195 ns	    |+0.076 ns
+Hold TNS	                     |-3.127 ns	    |0.000 ns
+Hold buffers inserted	         |0             |	17
+Area change reported by repair |0.0%	        |+8.7%
+
+After inserting the hold buffers, I ran detailed placement again to legalize the modified design.
+The second legalization pass resolved the remaining four violations in one iteration. Total displacement was 31.5 µm, average displacement 0.1 µm and maximum displacement 4.5 µm. HPWL changed from 3722.2 µm to 3748.0 µm, approximately a 1% increase.
+
+The increase in movable instance area and utilization is expected because hold repair inserted additional buffers. Detailed placement then adjusted cell positions to make the modified design legal.
+
+### Setup and hold checks after repair
+After the second detailed placement and parasitic estimation, I checked the timing summary:
+The reported values were:
+report	            |value
+ -------------------|--------
+Worst minimum slack	|+0.08 ns
+Worst maximum slack |+2.24 ns
+
+
+## Phase 8: Routing 
+
+I started from cts/cts.odb. A fresh OpenROAD session doesn't keep the timing setup, so I reloaded the Liberty file and constraints/top.sdc, ran set_propagated_clock [all_clocks] so timing uses the real clock tree, and ran estimate_parasitics -placement to get a baseline. The commands are in routing/routing.tcl.
+
+parameter	            |value	                            |why
+----------------------|-----------------------------------|------------------------------------------------------------------------------------------------------------------------------
+Signal layers         |met1 to met5                       |	The full stack. li1 is only used inside the cells for pin access.
+Clock layers	        |met3 to met5	                      |Keeps the clock nets off the crowded lower layers, and higher layers have lower resistance. Same thinking as using met5 for      set_wire_rc -clock.
+Layer adjustment      |none (0%)                        	|The design is tiny and placement was at 40% utilization, so I didn't hold back any routing tracks. I'd change this on a congested design.
+Congestion iterations	|50	                                |More than enough. It never needed them.
+Antenna handling	    |check first, repair only if needed	|repair_antennas only does something when check_antennas finds a violation.
+Parasitics	          |estimate_parasitics -global_routing|Quick estimate from the routing guides. Real extraction (OpenRCX, SPEF) is saved for the STA phase.
+Filler cells          |after routing	                    |Once filler is in, cells can't move or be resized, so it goes last.
+
+### Global routing
+
+Global routing finished almost instantly and with zero congestion.
+
+metric	          |value
+------------------|---------------------------
+Routed nets	      |254 (4 of them clock nets)
+Largest net	      |27 pins
+Routing blockages	|364 (the PDN shapes)
+GCell size	      |6.9 µm, a 13 x 13 grid
+Vias	            |1457
+Overflow          |	0 on every layer
+
+
+Repairs after global routing:
+repair_design checked 255 nets and had nothing to fix. No slew, capacitance or fanout violations.
+check_antennas found 0 net violations and 0 pin violations, so I didn't run repair_antennas. The wires are short, so this was expected.
+
+### Detailed routing
+
+This is the stage that actually draws the metal. It starts from the guides (1596 of them), finishes pin access for 421 pins, assigns tracks, and then runs optimization iterations that rip up and reroute wires wherever there's a rule violation.
+
+iteration	    |violations	|what they were
+--------------|-----------|------------------------------------------------------------------------------------------------------
+0	            |86	        |54 shorts and 19 metal-spacing on met1, 1 metal-spacing on met2, 1 cut spacing on mcon, rest rechecks
+1        	    |58	        |46 shorts and 8 metal-spacing on met1, 4 shorts on met2
+2	            |39	        |33 shorts and 6 metal-spacing, all on met1
+3(guide tiles)|0          |clean
+
+
+### Timing after routing
+point                           |	worst setup |	worst hold
+--------------------------------|-------------|-----------
+Before routing (placement wires)|	+2.24 ns	  |+0.08 ns
+After global routing	          |+2.12 ns   	|+0.09 ns
+After detailed routing          |	+2.12 ns    |+0.09 ns
+
+### Observations
+The critical setup path still goes through sky130_fd_sc_hd__lpflow_isobufsrc_1, one of the low-power cells that synthesis picked. The set_dont_use I added at placement only stops OpenROAD from choosing more of them, it doesn't remove the ones already in the netlist. The proper fix is to rerun synthesis with those cells excluded.
+Hold slack is only +0.09 ns. It's positive, but it's the thinnest margin in the design and the first thing I'd check against real parasitics.
+Routing barely touched timing: about 0.12 ns on the worst setup path.
+
+Outputs are routing/route.odb, routing/route.def, routing/top_route.v, routing/route.guide, routing/congestion.rpt and routing/drc.rpt.
+
+## Phase 9: PEX
+PEX turns the routed wires into resistance and capacitance, so timing can include the real interconnect instead of the estimate used during placement and CTS. The extracted parasitics are written as a SPEF file.
+
+
+Output: pex/top.spef
+
+## PHASE 10: Post-route STA
+
+report_parasitic_annotation -report_unannotated found one unannotated driver and no partially annotated ones. The one driver is clkload0/Y, a dummy load cell that CTS adds to balance the clock tree. It has no net on its output, so there is nothing to annotate. Every real net has parasitics.
+
+### Results
+check	                 |result
+-----------------------|--------------------------------------------
+Worst setup slack	     |+2.05 ns (opcode[1] to zero_flag), met
+Setup WNS / TNS	       |0.00 / 0.00
+Worst hold slack	     |+0.14 ns (opcode[2] to flop _380_/D), met
+Max slew / cap / fanout|	no violators
+Clock skew	           |about 0.01 ns (latencies 0.28 ns and 0.27 ns)
+
+### Filler cells
+
+I inserted filler cells with filler_placement sky130_fd_sc_hd__fill_*. This was done before PEX. Filler cells have no signal pins, so they do not change the parasitics of the signal nets and the SPEF still applies.
+
+Final cell usage:
+
+cell type	            |count	|area (µm²)
+----------------------|-------|-----------
+Fill cell	            |467	  |2632.52
+Tap cell	            |117	  |146.39
+Clock buffer	        |3	    |41.29
+Timing repair buffer	|18	    |177.67
+Inverter	            |32	    |120.12
+Clock inverter	      |1	    |30.03
+Sequential cell	      |26	    |650.62
+Multi-input comb. cell|	153	  |955.92
+Total	                |817	  |4754.56
+
+
+
+##  Phase 12: GDS2 export
+
+I exported the layout with KLayout 0.30.14, using final/def2gds.py. It does three things:
+
+Loads the Sky130 HD technology file (sky130hd.lyt) and the two LEF files (sky130_fd_sc_hd.tlef and sky130_fd_sc_hd_merged.lef).
+Reads final/top_final.def. At this point the standard cells are only empty abstracts from the LEF.
+Reads the standard-cell GDS (sky130_fd_sc_hd.gds) with OverwriteCell, so the empty abstracts are replaced by the real cell layouts.
+
+The top cell is Top, the same name as the netlist, so LVS will not see a name mismatch. The script reported 2556 child instances in Top. That is more than the 817 cells because every via in the power grid and signal routing is also an instance.
+
+Output is final/top_final.gds.
+
+![final layout](final_layout.png) -->
+
 ## Repo structure
 
 ```
 ├── Rtl/
+│   ├── Alu.v
+│   ├── registermodule.v
+│   └── Control_unit.v
+│   └── TopModule.v
 ├── testbenches/
+│   ├── Alu_tb.v
+│   ├── regmodule_tb.v
+│   └── controlunit_tb.v
+│   └── testbench.v
 ├── simulations/
+│   └── simulation_gls
 ├── synthesis/
 │   ├── synth.ys
 │   ├── Top_netlist.v
 │   └── wave.vcd
 ├── constraints/
-│   └── top.sdc           - pre-CTS timing constraints
-├── scripts/
-│   └── verify_sdc.tcl   
+│   └── top.sdc  
+│   └── verify_sdc.tcl            
 ├── floorplan/
 │   ├── floorplan.odb
 │   ├── floorplan.def
@@ -295,10 +465,20 @@ I/O pins                    |34
 │   ├── placement.odb
 │   ├── placement.def
 │   └── placement.tcl
-| 
-└── routing/              - upcoming 
-└── sta/                  - upcoming
-└── signoff/              - upcoming
+├── cts/
+│   ├── cts.odb
+│   ├── cts.def
+│   └── cts.tcl
+│   └── cts_session.log
+├── reports/
+│   ├── pre_cts_hold.rpt
+│   ├── pre_cts_setup.rpt
+│   └── pre_cts_skew.rpt  
+└── routing/   
+│  
+└── pex/        
+└── sta/                 
+└── final/              
 ```
 
 ---

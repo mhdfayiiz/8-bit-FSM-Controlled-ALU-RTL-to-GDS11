@@ -1,0 +1,32 @@
+Startpoint: opcode[1] (input port clocked by clk)
+Endpoint: zero_flag (output port clocked by clk)
+Path Group: clk
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00   clock clk (rise edge)
+   0.00    0.00   clock network delay (ideal)
+   3.00    3.00 ^ input external delay
+   0.10    3.10 ^ opcode[1] (in)
+   0.24    3.34 ^ _238_/X (sky130_fd_sc_hd__lpflow_isobufsrc_1)
+   0.19    3.52 v _239_/Y (sky130_fd_sc_hd__nand2_1)
+   0.21    3.74 ^ _331_/Y (sky130_fd_sc_hd__nor3_1)
+   0.07    3.81 v _332_/Y (sky130_fd_sc_hd__a41oi_1)
+   0.45    4.26 ^ _336_/Y (sky130_fd_sc_hd__nand3_1)
+   0.00    4.26 ^ zero_flag (out)
+           4.26   data arrival time
+
+  10.00   10.00   clock clk (rise edge)
+   0.00   10.00   clock network delay (ideal)
+  -0.50    9.50   clock uncertainty
+   0.00    9.50   clock reconvergence pessimism
+  -3.00    6.50   output external delay
+           6.50   data required time
+---------------------------------------------------------
+           6.50   data required time
+          -4.26   data arrival time
+---------------------------------------------------------
+           2.24   slack (MET)
+
+
