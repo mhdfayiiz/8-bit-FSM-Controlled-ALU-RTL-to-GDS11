@@ -416,6 +416,26 @@ Sequential cell	      |26	    |650.62
 Multi-input comb. cell|	153	  |955.92
 Total	                |817	  |4754.56
 
+The total equals the core area (69.92 x 68.0 µm = 4754.56 µm²), so the core is completely filled with logic, taps and fill.
+
+## Phase 11: Antenna check, filler and final outputs
+
+### Antenna check
+
+check_antennas reported 0 net violations and 0 pin violations, so no repair was needed and the routing was not changed.
+
+
+### Final outputs
+
+This is the freeze point. After these files, the design is only checked, not edited.
+
+file	used for
+final/top_final.def	-- GDS export
+final/top_final.v	-- GLS and LEC (logic netlist)
+final/top_final_pg.v --LVS (netlist with power pins)
+final/top_final.sdf	-- post-layout GLS (from the SPEF)
+final/top_final.odb	-- final OpenROAD database
+final/top_final.gds	-- final layout
 
 
 ##  Phase 12: GDS2 export
@@ -468,53 +488,45 @@ Output is final/top_final.gds.
 ├── cts/
 │   ├── cts.odb
 │   ├── cts.def
-│   └── cts.tcl
+│   ├── cts.sdc
+│   ├── cts.tcl
 │   └── cts_session.log
-├── reports/
-│   ├── pre_cts_hold.rpt
-│   ├── pre_cts_setup.rpt
-│   └── pre_cts_skew.rpt  
-└── routing/   
-│  
-└── pex/        
-└── sta/                 
-└── final/              
+├── routing/
+│   ├── route.odb
+│   ├── route.def
+│   ├── top_route.v
+│   ├── route.guide
+│   ├── congestion.rpt
+│   └── routing.tcl
+├── pex/
+│   └── top.spef
+│   └── pex.tcl
+│   └── pex.log
+├── sta/
+│   └── sta.tcl
+├── final/
+│   ├── def2gds.py
+│   ├── top_final.def
+│   ├── top_final.v
+│   ├── top_final_pg.v
+│   ├── top_final.sdf
+│   ├── top_final.odb
+│   └── top_final.gds
+└── reports/
+    ├── pre_cts_hold.rpt
+    ├── pre_cts_setup.rpt
+    └── pre_cts_skew.rpt            
 ```
 
 ---
 
 ## Running it
 
-Tested on Ubuntu 22.04.
 
-You need:
+**Tools:** Yosys, Icarus Verilog, GTKWave, OpenROAD (with OpenSTA), KLayout  
+**PDK:** SkyWater Sky130 HD (`sky130_fd_sc_hd`)
 
-- OSS CAD Suite (Yosys, Icarus Verilog, GTKWave)
-- OpenROAD
-- Sky130 PDK installed with volare (`~/.volare/sky130A/...`), used for the gate-level sim cell models
-- Sky130 HD platform files (`lef/`, `lib/`) for OpenROAD, expected at `$PDK_DIR` (defaults to `~/vlsi/pdk/sky130hd`)
+**Flow order:** RTL simulation → synthesis → gate-level simulation → floorplan → PDN → placement → CTS → routing → PEX and STA → GDS export → DRC
 
-The PDK is not in this repo.
-
-```bash
-source ~/oss-cad-suite/environment
-
-# RTL simulation
-iverilog -o sim.out Rtl/TopModule.v Rtl/Alu.v Rtl/Control_unit.v Rtl/registermodule.v testbench.v
-vvp sim.out && gtkwave dump.vcd
-
-# Synthesis (run from a fresh shell after sourcing the environment)
-yosys -s synthesis/synth.ys
-
-# Gate-level simulation
-iverilog -DFUNCTIONAL -DUNIT_DELAY="#1" \
-  -o gls.out \
-  synthesis/Top_netlist.v testbench.v \
-  ~/.volare/sky130A/libs.ref/sky130_fd_sc_hd/verilog/primitives.v \
-  ~/.volare/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v
-vvp gls.out && gtkwave synthesis/wave.vcd
-
-# SDC check (from repo root)
-export PDK_DIR=~/vlsi/pdk/sky130hd
-openroad -no_init -exit scripts/verify_sdc.tcl 
+Scripts and notes for each stage are in the stage folders. Update the PDK paths in the scripts to match your setup before running.
 ```

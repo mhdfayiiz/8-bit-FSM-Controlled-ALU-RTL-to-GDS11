@@ -1,7 +1,7 @@
 read_liberty /home/fayiz/vlsi/pdk/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
 read_db      routing/route.odb
 read_sdc     constraints/cts.sdc
-read_spef    /home/fayiz/project/ALU--RTL-to-GDS-/pex/pex.spef
+read_spef    /home/fayiz/project/ALU--RTL-to-GDS-/pex/top.spef
 
 report_parasitic_annotation -report_unannotated
 
