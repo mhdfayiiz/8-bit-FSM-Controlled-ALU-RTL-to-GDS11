@@ -4,7 +4,7 @@ I'm taking a small 8-bit ALU through the whole ASIC flow, from Verilog to a GDS2
 
 **Tools:**  Icarus Verilog, GTKWave, Yosys, OpenROAD, Sky130 PDK.
 
-**Progress:** RTL, synthesis , timing constraints , floorplanning and powerplanning are done. Placement,clock tree, routing and signoff are next.
+**Progress:** RTL to GDSII complete, with DRC and LVS run in KLayout.
 
 ---
 
@@ -61,9 +61,9 @@ A Moore machine with 4 states. An operation takes 3 clock cycles after `start` g
 
 The Verilog is split into `Alu.v`, `Control_unit.v` and `registermodule.v`, wired together in `TopModule.v`. The ALU is purely combinational. All the state is in the register bank and the FSM.
 
-I simulated with Icarus Verilog and GTKWave. The testbench runs all four operations and checks the flags, including `0x7F + 0x01` for overflow and `0x05 - 0x0A` for borrow. It also checks that the FSM goes through all four states.
+I simulated with Icarus Verilog and GTKWave. The testbenches run all four operations and print the results, which I checked by hand. They are not self-checking yet.
 
-Results: all four operations gave correct results and the flags were right for both ADD and SUB edge cases. `done` stays low for 3 cycles while an operation runs and goes high in IDLE. The waveforms show 3 cycles from `start` to a valid `result_out`.
+Results: Results matched for the values tested, but the carry flag is wrong for some inputs with the top bit set. `done` stays low for 3 cycles while an operation runs and goes high in IDLE. The waveforms show 3 cycles from `start` to a valid `result_out`.
 
 ---
 
@@ -117,7 +117,7 @@ These values are my own assumptions. There's no spec or board behind this design
 
 I'll revisit these once there's a real clock tree and a more realistic I/O environment.
 
-The checks live in `scripts/verify_sdc.tcl` (run from the repo root, see [Running it](#running-it)). It reads the PDK location from `PDK_DIR`. Full output is in `logs/sdc_verify.log`.
+The checks live in `constraints/verify_sdc.tcl` (run from the repo root).
 
 What came out:
 
@@ -301,10 +301,10 @@ The initial minimum-delay report showed a hold violation.OpenROAD reported 17 en
 
 hold-repair 
 metric	                       |before repair	|after repair
- ------------------------------|--------------|-----------
-Hold WNS	                     |-0.195 ns	    |+0.076 ns
-Hold TNS	                     |-3.127 ns	    |0.000 ns
-Hold buffers inserted	         |0             |	17
+ ------------------------------|----------------|-----------
+Hold WNS	                   |-0.195 ns	    |+0.076 ns
+Hold TNS	                   |-3.127 ns	    |0.000 ns
+Hold buffers inserted	       |0               |	17
 Area change reported by repair |0.0%	        |+8.7%
 
 After inserting the hold buffers, I ran detailed placement again to legalize the modified design.
@@ -326,14 +326,14 @@ Worst maximum slack |+2.24 ns
 I started from cts/cts.odb. A fresh OpenROAD session doesn't keep the timing setup, so I reloaded the Liberty file and constraints/top.sdc, ran set_propagated_clock [all_clocks] so timing uses the real clock tree, and ran estimate_parasitics -placement to get a baseline. The commands are in routing/routing.tcl.
 
 parameter	            |value	                            |why
-----------------------|-----------------------------------|------------------------------------------------------------------------------------------------------------------------------
-Signal layers         |met1 to met5                       |	The full stack. li1 is only used inside the cells for pin access.
+------------------------|-----------------------------------|------------------------------------------------------------------------------------------------------------------------------
+Signal layers           |met1 to met5                       |	The full stack. li1 is only used inside the cells for pin access.
 Clock layers	        |met3 to met5	                      |Keeps the clock nets off the crowded lower layers, and higher layers have lower resistance. Same thinking as using met5 for      set_wire_rc -clock.
-Layer adjustment      |none (0%)                        	|The design is tiny and placement was at 40% utilization, so I didn't hold back any routing tracks. I'd change this on a congested design.
+Layer adjustment        |none (0%)                        	|The design is tiny and placement was at 40% utilization, so I didn't hold back any routing tracks. I'd change this on a congested design.
 Congestion iterations	|50	                                |More than enough. It never needed them.
 Antenna handling	    |check first, repair only if needed	|repair_antennas only does something when check_antennas finds a violation.
-Parasitics	          |estimate_parasitics -global_routing|Quick estimate from the routing guides. Real extraction (OpenRCX, SPEF) is saved for the STA phase.
-Filler cells          |after routing	                    |Once filler is in, cells can't move or be resized, so it goes last.
+Parasitics	            |estimate_parasitics -global_routing|Quick estimate from the routing guides. Real extraction (OpenRCX, SPEF) is saved for the STA phase.
+Filler cells            |after routing	                    |Once filler is in, cells can't move or be resized, so it goes last.
 
 ### Global routing
 
@@ -358,11 +358,11 @@ check_antennas found 0 net violations and 0 pin violations, so I didn't run repa
 This is the stage that actually draws the metal. It starts from the guides (1596 of them), finishes pin access for 421 pins, assigns tracks, and then runs optimization iterations that rip up and reroute wires wherever there's a rule violation.
 
 iteration	    |violations	|what they were
---------------|-----------|------------------------------------------------------------------------------------------------------
+----------------|-----------|------------------------------------------------------------------------------------------------------
 0	            |86	        |54 shorts and 19 metal-spacing on met1, 1 metal-spacing on met2, 1 cut spacing on mcon, rest rechecks
 1        	    |58	        |46 shorts and 8 metal-spacing on met1, 4 shorts on met2
 2	            |39	        |33 shorts and 6 metal-spacing, all on met1
-3(guide tiles)|0          |clean
+3(guide tiles)  |0          |clean
 
 
 ### Timing after routing
@@ -377,7 +377,7 @@ The critical setup path still goes through sky130_fd_sc_hd__lpflow_isobufsrc_1, 
 Hold slack is only +0.09 ns. It's positive, but it's the thinnest margin in the design and the first thing I'd check against real parasitics.
 Routing barely touched timing: about 0.12 ns on the worst setup path.
 
-Outputs are routing/route.odb, routing/route.def, routing/top_route.v, routing/route.guide, routing/congestion.rpt and routing/drc.rpt.
+Outputs are routing/route.odb, routing/route.def, routing/top_route.v, routing/route.guide, routing/routing.tcl routing/route.log.
 
 ## Phase 9: PEX
 PEX turns the routed wires into resistance and capacitance, so timing can include the real interconnect instead of the estimate used during placement and CTS. The extracted parasitics are written as a SPEF file.
@@ -405,16 +405,16 @@ I inserted filler cells with filler_placement sky130_fd_sc_hd__fill_*. This was 
 Final cell usage:
 
 cell type	            |count	|area (µm²)
-----------------------|-------|-----------
-Fill cell	            |467	  |2632.52
-Tap cell	            |117	  |146.39
+------------------------|-------|-----------
+Fill cell	            |467    |2632.52
+Tap cell	            |117    |146.39
 Clock buffer	        |3	    |41.29
 Timing repair buffer	|18	    |177.67
 Inverter	            |32	    |120.12
-Clock inverter	      |1	    |30.03
-Sequential cell	      |26	    |650.62
-Multi-input comb. cell|	153	  |955.92
-Total	                |817	  |4754.56
+Clock inverter	        |1	    |30.03
+Sequential cell	        |26	    |650.62
+Multi-input comb. cell  |153    |955.92
+Total	                |817    |4754.56
 
 The total equals the core area (69.92 x 68.0 µm = 4754.56 µm²), so the core is completely filled with logic, taps and fill.
 
@@ -432,7 +432,6 @@ This is the freeze point. After these files, the design is only checked, not edi
 file	used for
 final/top_final.def	-- GDS export
 final/top_final.v	-- GLS and LEC (logic netlist)
-final/top_final_pg.v --LVS (netlist with power pins)
 final/top_final.sdf	-- post-layout GLS (from the SPEF)
 final/top_final.odb	-- final OpenROAD database
 final/top_final.gds	-- final layout
@@ -451,6 +450,23 @@ The top cell is Top, the same name as the netlist, so LVS will not see a name mi
 Output is final/top_final.gds.
 
 ![final layout](final_layout.png) -->
+
+
+
+## Phase 13: DRC and LVS
+
+| check | result |
+|---|---|
+| DRC (KLayout) | 0 violations |
+| LVS (KLayout) | netlists match |
+
+LVS issues I fixed:
+- 22 buffer cells had unconnected power pins in the netlist: reran `global_connect` and re-exported the CDL.
+- The GDS had extra top cells from the library merge: saved only `Top`.
+- The full cell library CDL would not parse: included only the cells used.
+- `VNB` and `VSS` were separate in extraction: joined them in a project copy of the deck.
+
+Limitation: 22 signal ports have no label in the extracted layout, so port names are not fully verified.
 
 ## Repo structure
 
@@ -513,9 +529,32 @@ Output is final/top_final.gds.
 │   ├── top_final.odb
 │   └── top_final.gds
 └── reports/
-    ├── pre_cts_hold.rpt
-    ├── pre_cts_setup.rpt
-    └── pre_cts_skew.rpt            
+│   ├── pre_cts_hold.rpt
+│   ├── pre_cts_setup.rpt
+│   └── pre_cts_skew.rpt  
+└── signoff/
+│   ├── drc
+│     ├── drc.log
+│     ├── drc.lyrdb
+│     ├── drc_full.py
+│     ├── extract_top.py
+│     ├── Top_only.gds
+│   ├── lvs
+│     ├── clean_gds.py
+│     ├── lvs.log
+│     ├── lvs.tcl
+│     ├── make_cdl.py
+│     ├── patch_deck.py
+│     ├── sky130hd_fixed.lylvs
+│     ├── Top.lvsdb
+│     ├── Top_extracted.cir
+│     ├── top_lvs.gds
+│     ├── Top_lvs.cdl
+│   ├── Top_final.cdl
+│   ├── cdl.log
+│   ├── top_final.sdf
+│   ├── top_final.odb
+│             
 ```
 
 ---
